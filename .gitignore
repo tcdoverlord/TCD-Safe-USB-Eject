@@ -2,3 +2,13 @@
 /dist/
 /logs/
 *.pdb
+
+/installer-output/
+
+target/
+dist/
+installer-output/
+*.pfx
+*.p12
+*.key
+*.log

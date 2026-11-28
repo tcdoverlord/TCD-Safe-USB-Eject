@@ -1,9 +1,17 @@
+# Safe USB Eject 0.2.7
+
+Developed by **Talented Creative Design / TCDOVERLORD**.
+
+![Safe USB Eject](assets/branding/product-banner.png)
+
+See [0.2.7 build and safety notes](UPDATE-0.2.7.md).
+
 # Safe USB Eject by TCDOVERLORD
 
 A Windows utility designed to help you safely remove USB drives through a guided, easy-to-follow workflow.
 
 <p align="center">
-  <a href="https://tcdoverlord.github.io/Windows-USB-Safe-Eject/">
+  <a href="https://tcdoverlord.github.io/TCD-Safe-USB-Eject/">
     <strong>Visit the Safe USB Eject Website</strong>
   </a>
 </p>
@@ -22,7 +30,7 @@ A Windows utility designed to help you safely remove USB drives through a guided
 
 You can download the project directly from GitHub.
 
-1. Open the [Safe USB Eject repository](https://github.com/tcdoverlord/Windows-USB-Safe-Eject).
+1. Open the [Safe USB Eject repository](https://github.com/tcdoverlord/TCD-Safe-USB-Eject).
 2. Click the green **Code** button.
 3. Select **Download ZIP**.
 4. Extract the downloaded ZIP file to a folder on your Windows computer.
@@ -72,7 +80,7 @@ To build the application yourself, you will need a compatible Windows environmen
 2. Clone the repository:
 
    ```powershell
-   git clone https://github.com/tcdoverlord/Windows-USB-Safe-Eject.git
+   git clone https://github.com/tcdoverlord/TCD-Safe-USB-Eject.git
    cd Windows-USB-Safe-Eject
    ```
 
@@ -95,7 +103,7 @@ Review the build script and project documentation if you need to understand the 
 
 Found a bug or have a suggestion?
 
-[Open an issue on GitHub](https://github.com/tcdoverlord/Windows-USB-Safe-Eject/issues).
+[Open an issue on GitHub](https://github.com/tcdoverlord/TCD-Safe-USB-Eject/issues).
 
 When reporting a problem, include your Windows version, the steps you followed, and any error messages you received. Do not include sensitive personal information.
 
@@ -109,4 +117,4 @@ Review the repository's [`LICENSE`](LICENSE) file for the terms governing use an
 
 Created and maintained by [TCDOVERLORD](https://github.com/tcdoverlord).
 
-[Visit the official project website](https://tcdoverlord.github.io/Windows-USB-Safe-Eject/).
+[Visit the official project website](https://tcdoverlord.github.io/TCD-Safe-USB-Eject/).

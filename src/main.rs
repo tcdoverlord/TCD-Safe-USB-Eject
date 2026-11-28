@@ -64,6 +64,8 @@ struct SafeUsbApp {
     selected: Option<String>,
     status: String,
     status_ready: bool,
+    waiting_for_windows: bool,
+    operation_failed: bool,
     logs: Vec<String>,
     scanning: bool,
     ejecting: bool,
@@ -88,8 +90,10 @@ impl SafeUsbApp {
             selected: None,
             status: "Starting drive scan…".into(),
             status_ready: false,
+            waiting_for_windows: false,
+            operation_failed: false,
             logs: vec![
-                "Safe USB Eject · TCDOVERLORD".into(),
+                "Safe USB Eject · Talented Creative Design".into(),
                 "The original PowerShell safety engine is retained for its lock checks.".into(),
             ],
             scanning: false,
@@ -113,7 +117,7 @@ impl SafeUsbApp {
             return;
         }
         self.scanning = true;
-        self.status = "Checking removable drives in the background…".into();
+        if !self.operation_failed { self.status = "Checking removable drives in the background…".into(); }
         let tx = self.tx.clone();
         thread::spawn(move || {
             let script = r#"
@@ -173,6 +177,8 @@ ConvertTo-Json -InputObject $rows -Compress
         self.close_warning = false;
         self.close_when_finished = false;
         self.status_ready = false;
+        self.waiting_for_windows = false;
+        self.operation_failed = false;
         self.status = format!("Running safety checks for {drive}…");
         self.logs.push(format!("Starting safety engine for {drive}."));
         let tx = self.tx.clone();
@@ -266,6 +272,7 @@ ConvertTo-Json -InputObject $rows -Compress
                 }
             }
             let code = child.wait().ok().and_then(|s| s.code());
+            let _ = tx.send(AppEvent::EngineFinished { code, drive, physical_id: physical_id.clone() });
             if code == Some(0) {
                 if let Some(id) = physical_id.clone() {
                     let tx_removed = tx.clone();
@@ -273,19 +280,18 @@ ConvertTo-Json -InputObject $rows -Compress
                         thread::sleep(Duration::from_secs(2));
                         let mut check = Command::new("powershell.exe");
                         check.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-                            "$id = [Environment]::GetEnvironmentVariable('SAFEUSB_PNP_ID'); if (Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -eq $id }) { exit 0 } else { exit 1 }"])
+                            "$id = [Environment]::GetEnvironmentVariable('SAFEUSB_PNP_ID'); try { if (Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object { $_.PNPDeviceID -eq $id }) { exit 0 } else { exit 1 } } catch { exit 2 }"])
                             .env("SAFEUSB_PNP_ID", &id).stdout(Stdio::null()).stderr(Stdio::null());
                         #[cfg(windows)]
                         check.creation_flags(CREATE_NO_WINDOW);
                         match check.status() {
-                            Ok(status) if !status.success() => { let _ = tx_removed.send(AppEvent::PhysicalRemovalDetected); break; }
+                            Ok(status) if status.code() == Some(1) => { let _ = tx_removed.send(AppEvent::PhysicalRemovalDetected); break; }
                             Ok(_) => continue,
                             Err(_) => continue,
                         }
                     });
                 }
             }
-            let _ = tx.send(AppEvent::EngineFinished { code, drive, physical_id });
         });
     }
 
@@ -308,11 +314,11 @@ ConvertTo-Json -InputObject $rows -Compress
                             self.drives = rows;
                             self.selected = old.filter(|d| self.drives.iter().any(|r| &r.drive == d))
                                 .or_else(|| self.drives.first().map(|d| d.drive.clone()));
-                            self.status = if self.drives.is_empty() {
+                            if !self.operation_failed { self.status = if self.drives.is_empty() {
                                 "No removable drives found. Connect a USB drive; this list refreshes automatically.".into()
                             } else {
                                 format!("{} removable drive(s) found · auto-refresh every 3 seconds", self.drives.len())
-                            };
+                            }; }
                         }
                         Err(e) => {
                             self.status = format!("Drive scan failed; the window remains responsive. {e}");
@@ -321,7 +327,13 @@ ConvertTo-Json -InputObject $rows -Compress
                     }
                     self.next_scan = Instant::now() + Duration::from_secs(3);
                 }
-                AppEvent::EngineLog(line) => self.push_log(line),
+                AppEvent::EngineLog(line) => {
+                    if self.ejecting && line.starts_with("Requesting one normal Windows Shell eject.") {
+                        self.waiting_for_windows = true;
+                        self.status = "Once Windows displays ‘Safe to Remove Hardware’, you may unplug the USB device. The app will close after removal is detected.".into();
+                    }
+                    self.push_log(line);
+                },
                 AppEvent::EnginePrompt { text, reply } => {
                     let kind = if text.to_ascii_uppercase().contains("FORCE") {
                         PromptKind::ForceClose
@@ -333,9 +345,10 @@ ConvertTo-Json -InputObject $rows -Compress
                 AppEvent::PhysicalRemovalDetected => {
                     self.awaiting_physical_removal = false;
                     self.status_ready = true;
-                    self.status = "EJECT COMPLETED — SUCCESS. Closing app…".into();
+                    self.status = "USB disconnection detected. Closing application…".into();
+                    self.waiting_for_windows = false;
+                    self.exit_after_success_at = Some(Instant::now() + Duration::from_millis(1200));
                     self.push_log("Physical USB removal detected. Closing application.".into());
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 AppEvent::EngineFinished { code, drive, physical_id } => {
                     self.ejecting = false;
@@ -349,19 +362,20 @@ ConvertTo-Json -InputObject $rows -Compress
                             self.completed_once = true;
                             self.awaiting_physical_removal = true;
                             self.exit_after_success_at = None;
-                            self.status_ready = true;
-                            self.status = format!("SCRIPT RAN SUCCESSFULLY for {drive}. Safe-removal request sent. Green means the script completed successfully.");
-                            self.push_log("SCRIPT RAN SUCCESSFULLY. Windows safe-removal request completed.".into());
-                            self.push_log("Remove the USB device physically. The app will close when removal is detected.".into());
+                            self.status_ready = false;
+                            self.waiting_for_windows = true;
+                            self.status = format!("For {drive}: unplug only after Windows displays ‘Safe to Remove Hardware’. Waiting for physical removal.");
+                            self.push_log("SCRIPT RAN SUCCESSFULLY. Windows no longer reports the logical volume as mounted.".into());
+                            self.push_log("After Windows confirms safe removal, unplug the device. The app will close when removal is detected.".into());
                             if physical_id.is_none() {
-                                self.status_ready = true;
-                                self.status = format!("SCRIPT RAN SUCCESSFULLY for {drive}, but physical removal cannot be verified. Only remove it after Windows confirms safe removal.");
+                                self.status_ready = false;
+                                self.status = format!("For {drive}: physical removal cannot be monitored. Unplug only after Windows confirms safe removal, then close this app manually.");
                                 self.push_log("Could not identify the physical USB device for removal monitoring; automatic close is disabled for safety.".into());
                                 self.awaiting_physical_removal = false;
                             }
                         }
-                        Some(n) => { self.status_ready = false; self.status = format!("NOT READY — Eject was not verified (engine exit code {n}). Do not unplug unless Windows confirms safe removal."); },
-                        None => { self.status_ready = false; self.status = "NOT READY — Safety engine ended without a verifiable exit code. Check logs and Windows notification.".to_string(); },
+                        Some(n) => { self.status_ready = false; self.waiting_for_windows = false; self.operation_failed = true; self.status = format!("NOT READY — Eject was not verified (engine exit code {n}). Do not unplug unless Windows confirms safe removal."); },
+                        None => { self.status_ready = false; self.waiting_for_windows = false; self.operation_failed = true; self.status = "NOT READY — Safety engine ended without a verifiable exit code. Check logs and Windows notification.".to_string(); },
                     }
                     if self.close_when_finished {
                         // Honor an explicit close request after the helper has exited.
@@ -389,7 +403,7 @@ impl eframe::App for SafeUsbApp {
                 self.close_when_finished = true;
                 self.status = "Ejection helper is still running. Wait for a result, or use the explicit close option if it is stuck.".into();
             } else {
-                self.status = "Script ran successfully. Physically remove the USB drive before closing this app.".into();
+                self.status = "Unplug only after Windows confirms safe removal. The app will close when removal is detected.".into();
                 self.push_log("Close requested while USB is still physically connected; waiting for removal.".into());
             }
         }
@@ -405,7 +419,7 @@ impl eframe::App for SafeUsbApp {
             ui.horizontal(|ui| {
                 ui.heading(egui::RichText::new("SAFE USB EJECT").size(28.0).strong().color(egui::Color32::from_rgb(78, 166, 255)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("TCDOVERLORD · RUST UI").small().color(egui::Color32::LIGHT_BLUE));
+                    ui.label(egui::RichText::new("Talented Creative Design · 0.2.7").small().color(egui::Color32::LIGHT_BLUE));
                 });
             });
             ui.label("Select a removable drive. Nothing happens until you confirm.");
@@ -454,9 +468,15 @@ impl eframe::App for SafeUsbApp {
 
             ui.add_space(8.0);
             let (status_title, status_color) = if self.status_ready {
-                ("GREEN · SCRIPT SUCCESSFULLY COMPLETED", egui::Color32::from_rgb(40, 190, 90))
+                ("REMOVAL COMPLETE", egui::Color32::from_rgb(80, 210, 120))
+            } else if self.operation_failed {
+                ("REMOVAL NOT VERIFIED", egui::Color32::from_rgb(255, 100, 100))
+            } else if self.waiting_for_windows {
+                ("WAITING FOR WINDOWS / PHYSICAL REMOVAL", egui::Color32::from_rgb(255, 195, 90))
+            } else if self.ejecting {
+                ("PROCESSING — DO NOT REMOVE", egui::Color32::from_rgb(255, 195, 90))
             } else {
-                ("RED · NOT READY / SUCCESS NOT VERIFIED", egui::Color32::from_rgb(205, 55, 55))
+                ("READY FOR SELECTION", egui::Color32::from_rgb(130, 190, 255))
             };
             egui::Frame::group(ui.style())
                 .fill(status_color.gamma_multiply(0.16))
@@ -478,7 +498,7 @@ impl eframe::App for SafeUsbApp {
                 }
             });
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(if self.status_ready { "GREEN means the safety script returned success; check Windows safe-removal notification before unplugging. The app may close automatically after device removal is detected." } else { "RED means not ready or success has not been verified. Save files and close anything using the drive. Windows remains the final authority on safe removal." }).small().color(if self.status_ready { egui::Color32::from_rgb(80, 210, 120) } else { egui::Color32::from_rgb(255, 100, 100) }));
+            ui.label(egui::RichText::new("Windows is the final authority: unplug only after its safe-removal notification. Device disappearance alone does not verify safe ejection.").small().color(status_color));
         });
 
         if self.ejecting && self.close_warning {
@@ -558,10 +578,11 @@ impl eframe::App for SafeUsbApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Safe USB Eject — TCDOVERLORD")
+            .with_title("Safe USB Eject — Talented Creative Design")
+            .with_icon(std::sync::Arc::new(egui::IconData { rgba: include_bytes!("../assets/branding/icon.rgba").to_vec(), width: 256, height: 256 }))
             .with_inner_size([920.0, 640.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("Safe USB Eject — TCDOVERLORD", options, Box::new(|_cc| Ok(Box::new(SafeUsbApp::new()))))
+    eframe::run_native("Safe USB Eject — Talented Creative Design", options, Box::new(|_cc| Ok(Box::new(SafeUsbApp::new()))))
 }
